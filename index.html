@@ -79,6 +79,7 @@ details{margin-top:16px;text-align:left}summary{color:var(--mute);cursor:pointer
 // ===== Settings =====
 const ANSWER="joytotheworld";   // letters only, lowercase
 const PIANO_MELODY=true;     // piano plays the melody; singers cover Alto, Tenor, Baritone
+const DEBUG=false;           // true shows the Debug panel (or add ?debug to the page address)
 const BPM=80, SNR=14;         // tempo; minimum loudness above the room noise (dB)
 const TOL=40;                 // a note counts only if its sung pitch peak is within ±TOL cents
 const PROM=14;                // the pitch must stand out from nearby frequencies by this many dB (a slide or siren won't)
@@ -90,7 +91,7 @@ const COUNT=4;                  // count-in beats
 const PASS_TOTAL=0.65, PASS_EACH=0.35; // overall and per-voice share of notes that must be hit
 const VOICES=["Melody","Alto","Tenor","Baritone"];
 const HINT="The piano plays the melody; singers cover Alto, Tenor, and Baritone. Green means a note was hit, red means a miss. Tap Listen to hear every part first.";
-const REWARD="I finally remember where I put it! Check in the cold room on the top shelf to find your present. Merry Christmas!";
+const REWARD="I remember where I put your gift now! I set it in the cold room on the top shelf. Merry Christmas!";
 // Notes from your MIDI (Open Hymnal "Antioch", key of D, first verse). Each part is "start,length,midi;" in quarter-note beats.
 const TRANSPOSE=0;            // shift everything by this many semitones (e.g. 2 = up a whole step)
 const PARTS=[
@@ -161,7 +162,7 @@ function tone(n,at,vol){vol=vol||.14;const c=ctx,o=c.createOscillator(),g=c.crea
 function beepAt(t){const c=ctx,o=c.createOscillator(),g=c.createGain();o.frequency.value=880;
  g.gain.setValueAtTime(.15,t);g.gain.exponentialRampToValueAtTime(.0001,t+.12);o.connect(g).connect(c.destination);o.start(t);o.stop(t+.15);oscs.push(o)}
 $("play").onclick=async()=>{dbg("Play pressed, mode="+mode);if(mode!=="idle")return;
- try{await ensureMic()}catch(e){dbg("MIC ERROR "+e.name+": "+e.message);$("dbgbox").open=true;$("status").textContent="Microphone problem ("+(e.name||"error")+"). See Debug below.";return}
+ try{await ensureMic()}catch(e){dbg("MIC ERROR "+e.name+": "+e.message);$("dbgbox").open=true;$("status").textContent="Microphone problem ("+(e.name||"error")+"). Check that your browser allows the microphone for this page.";return}
  clear();mode="play";off=0;const bs=beatMs/1000;aT=ctx.currentTime+.3+COUNT*bs;last=performance.now();
  for(let i=0;i<COUNT;i++)beepAt(aT-(COUNT-i)*bs);
  if(PIANO_MELODY)notes.filter(n=>n.v===0).forEach(n=>tone(n,aT));
@@ -211,6 +212,7 @@ dbg("mediaDevices="+!!navigator.mediaDevices+"  AudioContext="+!!(window.AudioCo
 try{const pp=document.permissionsPolicy||document.featurePolicy;if(pp&&pp.allowsFeature)dbg("page policy allows microphone="+pp.allowsFeature("microphone"))}catch(e){}
 if(navigator.permissions)navigator.permissions.query({name:"microphone"}).then(q=>{dbg("microphone permission="+q.state);q.onchange=()=>dbg("microphone permission now "+q.state)}).catch(e=>dbg("permissions.query: "+e.name));
 dbg("browser: "+navigator.userAgent);
+if(!(DEBUG||/[?&]debug\b/.test(location.search)))$("dbgbox").classList.add("hidden");
 $("mictest").onclick=async()=>{try{dbg("TEST: asking for microphone…");const st=await navigator.mediaDevices.getUserMedia({audio:true});const t=st.getAudioTracks()[0];
  dbg("TEST OK: "+(t.label||"unnamed")+" ("+t.readyState+")");const d=await navigator.mediaDevices.enumerateDevices();dbg("audio inputs found: "+d.filter(x=>x.kind==="audioinput").length);st.getTracks().forEach(x=>x.stop())}
  catch(e){dbg("TEST FAILED "+e.name+": "+e.message)}};
