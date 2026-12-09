@@ -36,6 +36,7 @@ button.alt{background:transparent;color:var(--ink);border:1px solid var(--line)}
 .n.miss circle,.n.miss rect{fill:var(--red);stroke:var(--red)}
 .n.act text,.n.hit text,.n.miss text{fill:#fff}
 #win h2{color:var(--green);font-size:26px}
+.n.g circle{stroke-dasharray:3 2}
 details{margin-top:16px;text-align:left}summary{color:var(--mute);cursor:pointer}
 #log{text-align:left;font:11px/1.4 monospace;white-space:pre-wrap;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px;max-height:260px;overflow:auto;color:var(--ink)}
 </style>
@@ -77,11 +78,12 @@ details{margin-top:16px;text-align:left}summary{color:var(--mute);cursor:pointer
 <script>
 // ===== Settings =====
 const ANSWER="joytotheworld";   // letters only, lowercase
-const BPM=72, TOL=50, SNR=14;   // tempo, pitch tolerance (±cents), sensitivity (dB)
+const PIANO_MELODY=true;     // piano plays the melody; singers cover Alto, Tenor, Baritone
+const BPM=80, TOL=50, SNR=14;   // tempo, pitch tolerance (±cents), sensitivity (dB)
 const COUNT=4;                  // count-in beats
 const PASS_TOTAL=0.65, PASS_EACH=0.35; // overall and per-voice share of notes that must be hit
 const VOICES=["Melody","Alto","Tenor","Baritone"];
-const HINT="Sing along with the scrolling notes. Green means you nailed it; red means a miss. Tap Listen to hear the parts first.";
+const HINT="The piano plays the melody; singers cover Alto, Tenor, and Baritone. Green means a note was hit, red means a miss. Tap Listen to hear every part first.";
 const REWARD="Merry Christmas! Your gift is hidden under the tree.";
 // Melody entered as [beats, MIDI note, chord]; harmony parts are built from the chord (key of C, 4/4, 16 bars)
 const MEL=[
@@ -123,8 +125,8 @@ for(let b=0;b<=16;b++){const x=b*4*PX;svg+=`<line class="bl" x1="${x}" x2="${x}"
 notes.forEach((n,i)=>{const cx=n.s*PX+R,cy=Y(n.v,stepOf(n.m));
  svg+=`<g id="n${i}" class="n"><rect x="${cx}" y="${cy-2}" width="${Math.max(0,n.d*PX-R-4)}" height="4" rx="2"/><circle cx="${cx}" cy="${cy}" r="${R}"/><text x="${cx}" y="${cy+3}">${LET[n.m%12]}</text></g>`});
 $("roll").innerHTML=svg+"</svg>";
-VOICES.forEach((t,v)=>{const d=document.createElement("div");d.className="lab";d.style.top=(v*LANE+4)+"px";d.textContent=t;$("stage").appendChild(d)});
-notes.forEach((n,i)=>n.el=$("n"+i));
+VOICES.forEach((t,v)=>{const d=document.createElement("div");d.className="lab";d.style.top=(v*LANE+4)+"px";d.textContent=t+(PIANO_MELODY&&v===0?" (piano)":"");$("stage").appendChild(d)});
+notes.forEach((n,i)=>{n.el=$("n"+i);n.g=PIANO_MELODY&&n.v===0});
 $("hint").textContent=HINT;
 
 const go1=()=>{const v=$("pw").value.toLowerCase().replace(/[^a-z]/g,"");
@@ -148,16 +150,26 @@ function lit(m,sp){const f=440*2**((m-69)/12),lo=Math.floor(f*2**(-TOL/1200)/sp.
  let mx=-200;for(let i=lo;i<=hi;i++)if(buf[i]>mx)mx=buf[i];return mx-sp.fl>SNR&&mx>-90}
 function beep(){const c=getCtx(),o=c.createOscillator(),g=c.createGain();o.frequency.value=880;
  g.gain.setValueAtTime(.15,c.currentTime);g.gain.exponentialRampToValueAtTime(.0001,c.currentTime+.12);o.connect(g).connect(c.destination);o.start();o.stop(c.currentTime+.15)}
-function setCls(n,act){const c="n"+(["","hit","miss"][n.st]?" "+["","hit","miss"][n.st]:"")+(act&&n.st===0?" act":"");
+function setCls(n,act){const c="n"+(["","hit","miss"][n.st]?" "+["","hit","miss"][n.st]:"")+(act&&n.st===0?" act":"")+(n.g?" g":"");
  if(c!==n.cls){n.cls=c;n.el.setAttribute("class",c)}}
 function clear(){oscs.forEach(o=>{try{o.stop()}catch(e){}});oscs=[];notes.forEach(n=>{n.st=0;n.heard=0;setCls(n,false)});
  $("roll").style.transform=`translateX(${PLAYX}px)`;$("score").textContent="";lastK=null}
 function reset(){mode="idle";clear();$("status").textContent="Tap Play when your singers are ready."}
 $("reset").onclick=reset;
 
+function tone(n,at,vol){vol=vol||.14;const c=ctx,o=c.createOscillator(),g=c.createGain(),a=at+n.s*beatMs/1000,e=a+n.d*beatMs/1000-.03;
+ o.type="triangle";o.frequency.value=440*2**((n.m-69)/12);g.gain.setValueAtTime(.0001,a);
+ g.gain.exponentialRampToValueAtTime(vol,a+.02);g.gain.exponentialRampToValueAtTime(vol*.45,a+Math.min(.5,(e-a)/2));g.gain.exponentialRampToValueAtTime(.0001,e);
+ o.connect(g).connect(c.destination);o.start(a);o.stop(e+.02);oscs.push(o)}
+function beepAt(t){const c=ctx,o=c.createOscillator(),g=c.createGain();o.frequency.value=880;
+ g.gain.setValueAtTime(.15,t);g.gain.exponentialRampToValueAtTime(.0001,t+.12);o.connect(g).connect(c.destination);o.start(t);o.stop(t+.15);oscs.push(o)}
 $("play").onclick=async()=>{dbg("Play pressed, mode="+mode);if(mode!=="idle")return;
  try{await ensureMic()}catch(e){dbg("MIC ERROR "+e.name+": "+e.message);$("dbgbox").open=true;$("status").textContent="Microphone problem ("+(e.name||"error")+"). See Debug below.";return}
- clear();mode="play";off=COUNT;t0=performance.now();last=t0;requestAnimationFrame(loop)};
+ clear();mode="play";off=0;const bs=beatMs/1000;aT=ctx.currentTime+.3+COUNT*bs;last=performance.now();
+ for(let i=0;i<COUNT;i++)beepAt(aT-(COUNT-i)*bs);
+ if(PIANO_MELODY)notes.filter(n=>n.v===0).forEach(n=>tone(n,aT));
+ dbg("count-in scheduled; piano melody="+PIANO_MELODY+", outputLatency="+(ctx.outputLatency||0).toFixed(3)+"s");
+ requestAnimationFrame(loop)};
 
 $("prev").onclick=async()=>{dbg("Listen pressed, mode="+mode);if(mode!=="idle")return;const c=getCtx();await c.resume();clear();mode="prev";off=0;
  const ts=performance.now(),at=c.currentTime+.4;aT=at;last=ts;
@@ -169,26 +181,27 @@ $("prev").onclick=async()=>{dbg("Listen pressed, mode="+mode);if(mode!=="idle")r
  dbg("scheduled "+notes.length+" notes in "+Math.round(performance.now()-ts)+"ms");$("status").textContent="Listening to the parts…";requestAnimationFrame(loop)};
 
 function loop(now){if(mode==="idle")return;
- const dt=now-last;last=now;if(dt>100&&slow++<5)dbg("slow frame: "+Math.round(dt)+"ms");const bp=mode==="prev"?(ctx.currentTime-aT-(ctx.outputLatency||ctx.baseLatency||0))*1000/beatMs:(now-t0)/beatMs-off;
+ const dt=now-last;last=now;if(dt>100&&slow++<5)dbg("slow frame: "+Math.round(dt)+"ms");const bp=(ctx.currentTime-aT-(ctx.outputLatency||ctx.baseLatency||0))*1000/beatMs;
  $("roll").style.transform=`translateX(${PLAYX-Math.max(bp,0)*PX}px)`;
- if(mode==="play"&&bp<0){const k=Math.floor(bp);if(k!==lastK){lastK=k;beep();$("status").textContent="Get ready… "+(-k)}}
+ if(mode==="play"&&bp<0){const k=Math.floor(bp);if(k!==lastK){lastK=k;$("status").textContent="Get ready… "+Math.min(COUNT,-k)}}
  else if(mode==="play"&&lastK!==99){lastK=99;$("status").textContent="Sing!"}
  const sp=mode==="play"&&bp>=0?spec():null,c={};
  for(const n of notes){
   const act=bp>=n.s&&bp<n.s+n.d;
   if(n.st===0){
-   if(act&&sp){if(c[n.m]===undefined)c[n.m]=lit(n.m,sp);
+   if(act&&sp&&!n.g){if(c[n.m]===undefined)c[n.m]=lit(n.m,sp);
     if(c[n.m]){n.heard+=dt;if(n.heard>=Math.min(300,n.d*beatMs*.4))n.st=1}}
-   else if(bp>=n.s+n.d&&mode==="play")n.st=2}
+   else if(bp>=n.s+n.d&&mode==="play"&&!n.g)n.st=2}
   setCls(n,act)}
  if(bp>=TOTAL+.3){mode==="play"?finish():reset();return}
  requestAnimationFrame(loop)}
 
 function finish(){mode="idle";
- const per=VOICES.map((_,v)=>{const a=notes.filter(n=>n.v===v);return a.filter(n=>n.st===1).length/a.length});
- const tot=notes.filter(n=>n.st===1).length/notes.length;
- $("score").textContent=VOICES.map((t,v)=>t+" "+Math.round(per[v]*100)+"%").join(" · ")+" · Overall "+Math.round(tot*100)+"%";
- if(tot>=PASS_TOTAL&&per.every(p=>p>=PASS_EACH)){
+ const sc=notes.filter(n=>!n.g);
+ const per=VOICES.map((_,v)=>{const a=sc.filter(n=>n.v===v);return a.length?a.filter(n=>n.st===1).length/a.length:null});
+ const tot=sc.filter(n=>n.st===1).length/sc.length;
+ $("score").textContent=VOICES.map((t,v)=>per[v]===null?"":t+" "+Math.round(per[v]*100)+"%").filter(Boolean).join(" · ")+" · Overall "+Math.round(tot*100)+"%";
+ if(tot>=PASS_TOTAL&&per.every(p=>p===null||p>=PASS_EACH)){
   $("status").textContent="Beautiful harmony!";$("s2").classList.add("hidden");$("win").classList.remove("hidden");$("msg").textContent=REWARD;
   $("win").appendChild($("score"))
  }else $("status").textContent="Close! Every part needs to sing. Tap Reset, then Play to try again."}
