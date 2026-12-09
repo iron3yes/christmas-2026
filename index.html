@@ -79,7 +79,13 @@ details{margin-top:16px;text-align:left}summary{color:var(--mute);cursor:pointer
 // ===== Settings =====
 const ANSWER="joytotheworld";   // letters only, lowercase
 const PIANO_MELODY=true;     // piano plays the melody; singers cover Alto, Tenor, Baritone
-const BPM=80, TOL=50, SNR=14;   // tempo, pitch tolerance (±cents), sensitivity (dB)
+const BPM=80, SNR=14;         // tempo; minimum loudness above the room noise (dB)
+const TOL=40;                 // a note counts only if its sung pitch peak is within ±TOL cents
+const PROM=14;                // the pitch must stand out from nearby frequencies by this many dB (a slide or siren won't)
+const STABLE=45;              // the pitch may wander at most this many cents while a note is held
+const NEED_MS=250;            // steady time needed per note (less for very short notes)
+const GRACE=.25;              // extra beats after a note ends in which it can still be heard (analysis lag)
+const FFT=16384;              // analysis size: bigger = sharper pitch, slower to react
 const COUNT=4;                  // count-in beats
 const PASS_TOTAL=0.65, PASS_EACH=0.35; // overall and per-voice share of notes that must be hit
 const VOICES=["Melody","Alto","Tenor","Baritone"];
@@ -97,7 +103,7 @@ const $=id=>document.getElementById(id);
 const LOGS=[];
 function dbg(m){const l=(performance.now()/1000).toFixed(2)+"s "+m;LOGS.push(l);console.log("[dbg]",m);const e=document.getElementById("log");if(e){e.textContent=LOGS.join("\n");e.scrollTop=1e9}}
 const notes=[];
-PARTS.forEach((p,v)=>p.split(";").forEach(x=>{const [s,d,m]=x.split(",").map(Number);notes.push({v,s,d,m:m+TRANSPOSE,st:0,heard:0,cls:""})}));
+PARTS.forEach((p,v)=>p.split(";").forEach(x=>{const [s,d,m]=x.split(",").map(Number);notes.push({v,s,d,m:m+TRANSPOSE,st:0,heard:0,run:0,lo:1e9,hi:-1e9,cls:""})}));
 const TOTAL=Math.max(...notes.map(n=>n.s+n.d)), beatMs=60000/BPM;
 const stepOf=m=>[0,0,1,1,2,3,3,4,4,5,5,6][m%12]+7*Math.floor(m/12);
 const LET=['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'];
@@ -129,16 +135,21 @@ async function ensureMic(){getCtx();if(an)return;
  catch(e){dbg("first attempt failed: "+e.name+": "+e.message+" (retrying with plain audio)");s=await navigator.mediaDevices.getUserMedia({audio:true})}
  dbg("microphone granted: "+(s.getAudioTracks()[0].label||"unnamed input"));
  await ctx.resume();
- an=ctx.createAnalyser();an.fftSize=32768;an.smoothingTimeConstant=.5;ctx.createMediaStreamSource(s).connect(an);buf=new Float32Array(an.frequencyBinCount)}
+ an=ctx.createAnalyser();an.fftSize=FFT;an.smoothingTimeConstant=.2;ctx.createMediaStreamSource(s).connect(an);buf=new Float32Array(an.frequencyBinCount)}
 function spec(){an.getFloatFrequencyData(buf);const bw=ctx.sampleRate/an.fftSize,s=[];
  for(let i=Math.floor(90/bw);i<1500/bw;i+=4)s.push(buf[i]);s.sort((a,b)=>a-b);return{bw,fl:s[s.length>>1]}}
-function lit(m,sp){const f=440*2**((m-69)/12),lo=Math.floor(f*2**(-TOL/1200)/sp.bw),hi=Math.ceil(f*2**(TOL/1200)/sp.bw);
- let mx=-200;for(let i=lo;i<=hi;i++)if(buf[i]>mx)mx=buf[i];return mx-sp.fl>SNR&&mx>-90}
+function lit(m,sp){const f=440*2**((m-69)/12),bw=sp.bw,cl=x=>f*2**(x/1200)/bw,lo=Math.floor(cl(-TOL)),hi=Math.ceil(cl(TOL));
+ let mx=-200,mi=lo;for(let i=lo;i<=hi;i++)if(buf[i]>mx){mx=buf[i];mi=i}
+ if(mx-sp.fl<=SNR||mx<=-90||buf[mi]<buf[mi-1]||buf[mi]<buf[mi+1])return null;
+ const r=[];for(const [a,b] of [[-450,-150],[150,450]])for(let i=Math.floor(cl(a));i<=Math.ceil(cl(b));i++)r.push(buf[i]);
+ r.sort((x,y)=>x-y);if(mx-r[r.length>>1]<PROM)return null;
+ const a=buf[mi-1],b=buf[mi],c=buf[mi+1],q=a-2*b+c,dl=q?0.5*(a-c)/q:0,dev=1200*Math.log2((mi+dl)*bw/f);
+ return Math.abs(dev)<=TOL?dev:null}
 function beep(){const c=getCtx(),o=c.createOscillator(),g=c.createGain();o.frequency.value=880;
  g.gain.setValueAtTime(.15,c.currentTime);g.gain.exponentialRampToValueAtTime(.0001,c.currentTime+.12);o.connect(g).connect(c.destination);o.start();o.stop(c.currentTime+.15)}
 function setCls(n,act){const c="n"+(["","hit","miss"][n.st]?" "+["","hit","miss"][n.st]:"")+(act&&n.st===0?" act":"")+(n.g?" g":"");
  if(c!==n.cls){n.cls=c;n.el.setAttribute("class",c)}}
-function clear(){oscs.forEach(o=>{try{o.stop()}catch(e){}});oscs=[];notes.forEach(n=>{n.st=0;n.heard=0;setCls(n,false)});
+function clear(){oscs.forEach(o=>{try{o.stop()}catch(e){}});oscs=[];notes.forEach(n=>{n.st=0;n.heard=0;n.run=0;n.lo=1e9;n.hi=-1e9;setCls(n,false)});
  $("roll").style.transform=`translateX(${PLAYX}px)`;$("score").textContent="";lastK=null}
 function reset(){mode="idle";clear();$("status").textContent="Tap Play when your singers are ready."}
 $("reset").onclick=reset;
@@ -173,11 +184,14 @@ function loop(now){if(mode==="idle")return;
  else if(mode==="play"&&lastK!==99){lastK=99;$("status").textContent="Sing!"}
  const sp=mode==="play"&&bp>=0?spec():null,c={};
  for(const n of notes){
-  const act=bp>=n.s&&bp<n.s+n.d;
+  const act=bp>=n.s&&bp<n.s+n.d,sc=bp>=n.s&&bp<n.s+n.d+GRACE;
   if(n.st===0){
-   if(act&&sp&&!n.g){if(c[n.m]===undefined)c[n.m]=lit(n.m,sp);
-    if(c[n.m]){n.heard+=dt;if(n.heard>=Math.min(300,n.d*beatMs*.4))n.st=1}}
-   else if(bp>=n.s+n.d&&mode==="play"&&!n.g)n.st=2}
+   if(sc&&sp&&!n.g){if(c[n.m]===undefined)c[n.m]=lit(n.m,sp);const dv=c[n.m];
+    if(dv!==null){n.run+=dt;n.lo=Math.min(n.lo,dv);n.hi=Math.max(n.hi,dv);
+     if(n.hi-n.lo>STABLE){n.run=0;n.lo=dv;n.hi=dv}
+     else if(n.run>=Math.min(NEED_MS,n.d*beatMs*.6))n.st=1}
+    else{n.run=0;n.lo=1e9;n.hi=-1e9}}
+   else if(bp>=n.s+n.d+GRACE&&mode==="play"&&!n.g)n.st=2}
   setCls(n,act)}
  if(bp>=TOTAL+.3){mode==="play"?finish():reset();return}
  requestAnimationFrame(loop)}
@@ -187,6 +201,7 @@ function finish(){mode="idle";
  const per=VOICES.map((_,v)=>{const a=sc.filter(n=>n.v===v);return a.length?a.filter(n=>n.st===1).length/a.length:null});
  const tot=sc.filter(n=>n.st===1).length/sc.length;
  $("score").textContent=VOICES.map((t,v)=>per[v]===null?"":t+" "+Math.round(per[v]*100)+"%").filter(Boolean).join(" · ")+" · Overall "+Math.round(tot*100)+"%";
+ dbg("result: "+$("score").textContent);
  if(tot>=PASS_TOTAL&&per.every(p=>p===null||p>=PASS_EACH)){
   $("status").textContent="Beautiful harmony!";$("s2").classList.add("hidden");$("win").classList.remove("hidden");$("msg").textContent=REWARD;
   $("win").appendChild($("score"))
